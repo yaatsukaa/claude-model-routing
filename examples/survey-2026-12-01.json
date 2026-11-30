@@ -1,0 +1,185 @@
+{
+  "collected": "2026-12-01",
+  "aliases": {
+    "haiku": {
+      "model_id": "claude-haiku-5-5",
+      "price_in": 0.1,
+      "price_out": 0.5,
+      "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+    },
+    "sonnet": {
+      "model_id": "claude-sonnet-5-5",
+      "price_in": 2.0,
+      "price_out": 10.0,
+      "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+    },
+    "opus": {
+      "model_id": "claude-opus-5-5",
+      "price_in": 4.0,
+      "price_out": 20.0,
+      "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+    },
+    "fable": {
+      "model_id": "claude-fable-5-2",
+      "price_in": 8.0,
+      "price_out": 40.0,
+      "source": "https://platform.claude.com/docs/en/about-claude/models/overview"
+    }
+  },
+  "scores": {
+    "terminal-bench": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://www.tbench.ai/leaderboard",
+          "label": "Terminal-Bench 4.1, Claude Code harness, max effort",
+          "values": {
+            "haiku": 40.0,
+            "sonnet": 63.9,
+            "opus": 65.8,
+            "fable": 65.8
+          }
+        }
+      ]
+    },
+    "frontiercode": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://artificialanalysis.ai/evaluations/frontiercode",
+          "label": "FrontierCode 1.1 Main (Artificial Analysis, Stirrup harness, 3 attempts per task), max effort",
+          "values": {
+            "haiku": 41.8,
+            "sonnet": 45.8,
+            "opus": 52.2,
+            "fable": 56.2
+          }
+        }
+      ]
+    },
+    "cursorbench": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://cursor.com/evals",
+          "label": "CursorBench 4.1, max effort",
+          "values": {
+            "haiku": 48.4,
+            "sonnet": 54.4,
+            "opus": 58.1,
+            "fable": 61.3
+          }
+        }
+      ]
+    },
+    "osworld": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://www.anthropic.com/news/claude-fable-and-mythos-5-2",
+          "label": "OSWorld 2.1 (offline set, partial credit), highest available effort",
+          "values": {
+            "opus": 87.2,
+            "fable": 89.3
+          }
+        },
+        {
+          "source": "https://www.anthropic.com/news/claude-sonnet-5-5",
+          "label": "OSWorld 2.1, partial credit",
+          "values": {
+            "sonnet": 80.1,
+            "opus": 81.8
+          }
+        },
+        {
+          "source": "https://www.anthropic.com/news/claude-haiku-5-5",
+          "label": "OSWorld 2.1, offline subset",
+          "values": {
+            "haiku": 72.4,
+            "sonnet": 83.9
+          }
+        }
+      ]
+    },
+    "hle-tools": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://www.anthropic.com/news/claude-fable-and-mythos-5-2",
+          "label": "Humanity's Last Exam, with tools, highest available effort",
+          "values": {
+            "opus": 67.7,
+            "fable": 74.2
+          }
+        },
+        {
+          "source": "https://www.anthropic.com/news/claude-sonnet-5-5",
+          "label": "Humanity's Last Exam, with tools",
+          "values": {
+            "sonnet": 64.5,
+            "opus": 67.7
+          }
+        },
+        {
+          "source": "https://www.anthropic.com/news/claude-haiku-5-5",
+          "label": "Humanity's Last Exam, with tools",
+          "values": {
+            "haiku": 57.4,
+            "sonnet": 64.5
+          }
+        }
+      ]
+    },
+    "arc-agi-2": {
+      "unit": "%",
+      "sources": [
+        {
+          "source": "https://arcprize.org/leaderboard",
+          "label": "ARC-AGI-2 semi-private, High effort (per-effort rows of the leaderboard)",
+          "values": {
+            "haiku": 30.7,
+            "sonnet": 67.4,
+            "opus": 93.3,
+            "fable": 90.4
+          }
+        }
+      ]
+    },
+    "gdpval-aa": {
+      "unit": "elo",
+      "sources": [
+        {
+          "source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
+          "label": "GDPval-AA v2.1, max effort",
+          "values": {
+            "haiku": 1629,
+            "sonnet": 1838,
+            "opus": 1866,
+            "fable": 1827
+          }
+        }
+      ]
+    },
+    "aa-briefcase": {
+      "unit": "elo",
+      "sources": [
+        {
+          "source": "https://artificialanalysis.ai/evaluations/aa-briefcase",
+          "label": "AA-Briefcase v1.1, max effort",
+          "values": {
+            "haiku": 1570,
+            "sonnet": 1812,
+            "opus": 1796,
+            "fable": 1782
+          }
+        }
+      ]
+    }
+  },
+  "notes": [
+    "Example survey collected on 2026-12-01 from the pages cited in each `source`; figures change as benchmarks are re-run.",
+    "ARC-AGI-2: High is the only effort published for all four models; it underestimates Sonnet and Haiku compared with their XHigh results.",
+    "OSWorld: each Anthropic announcement uses a different subset, so the three tables are chained through their shared model.",
+    "Elo ratings drift as models are added to a leaderboard; only the gaps inside one table are used."
+  ]
+}

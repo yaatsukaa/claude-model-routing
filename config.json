@@ -1,0 +1,50 @@
+{
+  "enabled_by_default": true,
+  "tolerance_points": 3,
+  "min_coverage": 0.5,
+  "aliases": ["haiku", "sonnet", "opus", "fable"],
+  "benchmarks": {
+    "terminal-bench": {"unit": "%", "label": "Terminal-Bench: % of agent tasks solved in a terminal"},
+    "frontiercode": {"unit": "%", "label": "FrontierCode: % of real repository tasks solved, out-of-scope edits penalized"},
+    "cursorbench": {"unit": "%", "label": "CursorBench: % of code-editing tasks solved"},
+    "osworld": {"unit": "%", "label": "OSWorld: % of tasks solved on a graphical desktop"},
+    "hle-tools": {"unit": "%", "label": "Humanity's Last Exam, with tools: % of correct answers to expert questions"},
+    "arc-agi-2": {"unit": "%", "label": "ARC-AGI-2: % of abstract-reasoning grid puzzles solved"},
+    "gdpval-aa": {"unit": "elo", "label": "GDPval-AA: Elo on economically valuable office work"},
+    "aa-briefcase": {"unit": "elo", "label": "AA-Briefcase: Elo on producing office documents"}
+  },
+  "categories": {
+    "coding": {
+      "description": "write or modify code: features, fixes, tests, refactors (any agent that edits source files)",
+      "benchmarks": {"frontiercode": 0.4, "terminal-bench": 0.4, "cursorbench": 0.2}
+    },
+    "review": {
+      "description": "read and judge, fixes found by the review included: diff or test review, pre-merge gate, checking a finding",
+      "benchmarks": {"frontiercode": 0.35, "terminal-bench": 0.25, "hle-tools": 0.2, "arc-agi-2": 0.2}
+    },
+    "planning": {
+      "description": "reason before writing: technical plan, architecture, root-cause analysis, trade-offs (Plan agent, architect-style agents)",
+      "benchmarks": {"arc-agi-2": 0.35, "hle-tools": 0.35, "frontiercode": 0.3}
+    },
+    "exploration": {
+      "description": "search and read code without judging it: locate a symbol, list usages, summarize a module (Explore agent, read-only agents)",
+      "benchmarks": {"terminal-bench": 0.6, "frontiercode": 0.4}
+    },
+    "tooling": {
+      "description": "chain deterministic tools: validate a file, run commands and report, collect logs or network calls",
+      "benchmarks": {"terminal-bench": 1.0}
+    },
+    "browser": {
+      "description": "drive a user interface: browser or desktop flows, end-to-end checks of a screen",
+      "benchmarks": {"osworld": 1.0}
+    },
+    "web-research": {
+      "description": "read and synthesize web pages or public documentation (web fetch and search agents, this skill's daily survey)",
+      "benchmarks": {"hle-tools": 0.4, "gdpval-aa": 0.3, "aa-briefcase": 0.3}
+    },
+    "writing": {
+      "description": "write without code: documentation, summaries, notes, messages; measured indirectly through office-work benchmarks",
+      "benchmarks": {"gdpval-aa": 0.5, "aa-briefcase": 0.5}
+    }
+  }
+}
