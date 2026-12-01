@@ -14,5 +14,6 @@ jobs:
         python-version: ["3.9", "3.13"]
     container: python:${{ matrix.python-version }}-slim
     steps:
+      - run: apt-get update -qq && apt-get install -y -qq git
       - uses: actions/checkout@v4
       - run: python -m unittest discover -s tests -v

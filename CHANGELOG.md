@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- Tolerance per task category: `tolerance_points_by_category` gives the categories it names a tolerance of their
+  own; the others keep `tolerance_points`. It adds up across settings files, and `null` removes an entry.
+- Personal settings for one project: `.claude/model-routing.local.json`, next to the project file and not committed,
+  wins over it. In a git worktree, the local file of the main worktree is read too.
+- `route.py tolerance` and `/model-routing:tolerance` show the tolerances in force and set yours, overall or for one
+  category, without editing a file by hand.
+- `route.py simulate` shows each category's current model and tolerance next to the simulated ones, and applies each
+  simulated tolerance to every category.
+- A tolerance given to a category the project does not have is ignored and reported by `status`.
+
 ## 0.2.0
 
 - Packaged as a Claude Code plugin: `/plugin marketplace add yaatsukaa/claude-model-routing`, then

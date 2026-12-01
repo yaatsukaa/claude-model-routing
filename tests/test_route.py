@@ -2,6 +2,7 @@ import copy
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -58,19 +59,19 @@ class DecisionTest(unittest.TestCase):
             "opus": {"price_in": 4, "price_out": 20},
             "fable": {"price_in": 8, "price_out": 40},
         }
-        self.config = {"aliases": ["haiku", "sonnet", "opus", "fable"], "tolerance_points": 3, "min_coverage": 0.5}
+        self.config = {"aliases": ["haiku", "sonnet", "opus", "fable"], "min_coverage": 0.5}
 
     def test_picks_the_cheapest_model_within_the_tolerance(self):
         tables = {"bench": {"haiku": 40, "sonnet": 63.9, "opus": 65.8, "fable": 65.8}}
 
-        decision = route.decide({"bench": 1.0}, tables, self.prices, self.config)
+        decision = route.decide({"bench": 1.0}, tables, self.prices, self.config, 3)
 
         self.assertEqual("sonnet", decision["model"])
 
     def test_keeps_the_best_model_when_the_others_are_beyond_the_tolerance(self):
         tables = {"bench": {"sonnet": 60, "opus": 66, "fable": 70}}
 
-        decision = route.decide({"bench": 1.0}, tables, self.prices, self.config)
+        decision = route.decide({"bench": 1.0}, tables, self.prices, self.config, 3)
 
         self.assertEqual("fable", decision["model"])
         self.assertIn("not enough data: haiku", decision["reason"])
@@ -78,14 +79,14 @@ class DecisionTest(unittest.TestCase):
     def test_widening_the_tolerance_moves_the_category_to_a_cheaper_model(self):
         tables = {"bench": {"sonnet": 60, "opus": 66, "fable": 70}}
 
-        decision = route.decide({"bench": 1.0}, tables, self.prices, {**self.config, "tolerance_points": 5})
+        decision = route.decide({"bench": 1.0}, tables, self.prices, self.config, 5)
 
         self.assertEqual("opus", decision["model"])
 
     def test_reports_insufficient_data_when_no_model_covers_half_of_the_weight(self):
         tables = {"rare": {"opus": 70, "fable": 72}}
 
-        decision = route.decide({"rare": 0.2, "missing": 0.8}, tables, self.prices, self.config)
+        decision = route.decide({"rare": 0.2, "missing": 0.8}, tables, self.prices, self.config, 3)
 
         self.assertIsNone(decision["model"])
         self.assertEqual("insufficient data", decision["reason"])
@@ -97,6 +98,15 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual({"coding": "opus", "review": "opus", "planning": "opus", "exploration": "opus",
                           "tooling": "sonnet", "browser": "opus", "web-research": "sonnet", "writing": "sonnet"},
                          models)
+
+
+    def test_a_category_with_its_own_tolerance_does_not_use_the_general_one(self):
+        config = {**load_defaults(), "tolerance_points_by_category": {"review": 1}}
+
+        categories = route.compute_routing(load_example(), config)["categories"]
+
+        self.assertEqual(("fable", 1), (categories["review"]["model"], categories["review"]["tolerance"]))
+        self.assertEqual(("opus", 3), (categories["coding"]["model"], categories["coding"]["tolerance"]))
 
 
 class SurveyValidationTest(unittest.TestCase):
@@ -159,6 +169,19 @@ class SettingsValidationTest(unittest.TestCase):
                 route.validate_config({**load_defaults(), "refresh_interval_days": interval})
 
 
+    def test_rejects_a_negative_tolerance_for_a_category(self):
+        with self.assertRaisesRegex(route.InvalidSettings, "tolerance_points_by_category"):
+            route.validate_config({**load_defaults(), "tolerance_points_by_category": {"review": -1}})
+
+    def test_category_tolerances_add_up_across_files_and_null_removes_one(self):
+        config = {"tolerance_points_by_category": {}}
+
+        route.merge_settings(config, {"tolerance_points_by_category": {"review": 1, "tooling": 6}})
+        route.merge_settings(config, {"tolerance_points_by_category": {"review": None, "coding": 2}})
+
+        self.assertEqual({"tooling": 6, "coding": 2}, config["tolerance_points_by_category"])
+
+
 class SandboxedCase(unittest.TestCase):
 
     def setUp(self):
@@ -176,9 +199,19 @@ class SandboxedCase(unittest.TestCase):
     def tearDown(self):
         self.sandbox.cleanup()
 
-    def run_route(self, *arguments, stdin=None, environment=None):
+    def run_route(self, *arguments, stdin=None, environment=None, cwd=None):
         return subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *arguments], input=stdin, text=True,
-                              capture_output=True, cwd=self.project, env={**self.environment, **(environment or {})})
+                              capture_output=True, cwd=cwd or self.project,
+                              env={**self.environment, **(environment or {})})
+
+    def git(self, *arguments, cwd=None):
+        if shutil.which("git") is None:
+            self.skipTest("git is not installed")
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", *arguments],
+                       cwd=cwd or self.project, env=self.environment, check=True, capture_output=True)
+
+    def read_settings(self, path):
+        return json.loads(path.read_text(encoding="utf-8"))
 
     def store_survey(self, age_in_days, survey=None):
         day = date.today() - timedelta(days=age_in_days)
@@ -301,7 +334,154 @@ class CommandLineTest(SandboxedCase):
         result = self.run_route("simulate", "2", "5")
 
         self.assertEqual(route.EXIT_OK, result.returncode)
-        self.assertIn("| browser | fable | sonnet |", result.stdout)
+        self.assertIn("| Category | 2 pts | 5 pts | Now |", result.stdout)
+        self.assertIn("| browser | fable | sonnet | opus (3 pts) |", result.stdout)
+
+    def test_status_shows_the_categories_that_have_their_own_tolerance(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.project / ".claude" / "model-routing.json",
+                            {"tolerance_points_by_category": {"review": 1}})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("tolerance 3 pts (review 1)", status.stdout)
+        self.assertIn("- review -> fable", status.stdout)
+        self.assertIn("- coding -> opus", status.stdout)
+
+    def test_a_tolerance_for_a_category_of_another_project_is_ignored_and_reported(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.home / ".claude" / "model-routing.json",
+                            {"tolerance_points_by_category": {"revue": 1}})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("Tolerances ignored, no such category here: revue", status.stdout)
+        self.assertIn("- review -> opus", status.stdout)
+
+    def test_the_local_file_next_to_the_project_file_wins_over_it(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.project / ".claude" / "model-routing.json", {"tolerance_points": 5})
+        self.write_settings(self.project / ".claude" / "model-routing.local.json", {"tolerance_points": 2})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("tolerance 2 pts", status.stdout)
+
+
+class ToleranceCommandTest(SandboxedCase):
+
+    def setUp(self):
+        super().setUp()
+        self.user_file = self.home / ".claude" / "model-routing.json"
+        self.project_file = self.project / ".claude" / "model-routing.json"
+        self.local_file = self.project / ".claude" / "model-routing.local.json"
+
+    def test_shows_the_tolerances_in_force_and_where_to_change_them(self):
+        result = self.run_route("tolerance")
+
+        self.assertEqual(route.EXIT_OK, result.returncode, result.stderr)
+        self.assertIn("General tolerance: 3 pts", result.stdout)
+        self.assertIn("No category has a tolerance of its own.", result.stdout)
+        self.assertIn("model-routing.json (not created yet)", result.stdout)
+
+    def test_without_a_project_file_the_general_tolerance_goes_to_the_personal_file(self):
+        self.store_survey(age_in_days=0)
+
+        result = self.run_route("tolerance", "5")
+
+        self.assertEqual(route.EXIT_OK, result.returncode, result.stderr)
+        self.assertEqual({"tolerance_points": 5}, self.read_settings(self.user_file))
+        self.assertIn("General tolerance: 5 pts", result.stdout)
+        self.assertIn("- browser -> sonnet", result.stdout)
+
+    def test_with_a_project_file_a_category_tolerance_goes_to_the_local_file(self):
+        self.write_settings(self.project_file, {"tolerance_points": 4})
+
+        result = self.run_route("tolerance", "review", "1.5")
+
+        self.assertEqual(route.EXIT_OK, result.returncode, result.stderr)
+        self.assertEqual({"tolerance_points_by_category": {"review": 1.5}}, self.read_settings(self.local_file))
+        self.assertFalse(self.user_file.exists())
+        self.assertIn("General tolerance: 4 pts", result.stdout)
+        self.assertIn("Own tolerance: review 1.5 pts", result.stdout)
+
+    def test_default_drops_a_personal_tolerance(self):
+        self.write_settings(self.project_file, {})
+        self.run_route("tolerance", "3.5")
+        self.run_route("tolerance", "tooling", "6")
+
+        self.run_route("tolerance", "tooling", "default")
+        result = self.run_route("tolerance", "default")
+
+        self.assertEqual({}, self.read_settings(self.local_file))
+        self.assertIn("General tolerance: 3 pts", result.stdout)
+        self.assertIn("No category has a tolerance of its own.", result.stdout)
+
+    def test_default_masks_a_tolerance_the_project_gives_a_category(self):
+        self.write_settings(self.project_file, {"tolerance_points_by_category": {"review": 1}})
+
+        result = self.run_route("tolerance", "review", "default")
+
+        self.assertEqual({"tolerance_points_by_category": {"review": None}}, self.read_settings(self.local_file))
+        self.assertIn("No category has a tolerance of its own.", result.stdout)
+
+    def test_refuses_a_category_that_does_not_exist(self):
+        result = self.run_route("tolerance", "revue", "2")
+
+        self.assertEqual(route.EXIT_REFUSED, result.returncode)
+        self.assertIn("No such category: revue. Categories: coding, review", result.stderr)
+        self.assertFalse(self.user_file.exists())
+
+    def test_refuses_a_value_that_is_not_a_number_of_points(self):
+        for values in (["review"], ["review", "low"], ["-1"], ["review", "2", "3"]):
+            with self.subTest(values=values):
+                result = self.run_route("tolerance", *values)
+
+                self.assertEqual(route.EXIT_REFUSED, result.returncode)
+                self.assertIn("Usage: tolerance", result.stderr)
+
+    def test_says_when_git_does_not_ignore_the_local_file(self):
+        self.write_settings(self.project_file, {})
+        self.git("init", "-q")
+
+        tracked = self.run_route("tolerance", "5")
+        (self.project / ".gitignore").write_text(".claude/model-routing.local.json\n", encoding="utf-8")
+        ignored = self.run_route("tolerance", "4")
+
+        self.assertIn("model-routing.local.json is not ignored by git here", tracked.stdout)
+        self.assertNotIn("is not ignored by git", ignored.stdout)
+
+
+class WorktreeTest(SandboxedCase):
+
+    def setUp(self):
+        super().setUp()
+        self.linked = Path(self.sandbox.name) / "linked"
+        self.write_settings(self.project / ".claude" / "model-routing.json", {})
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "settings")
+        self.git("worktree", "add", "-q", "-b", "linked", str(self.linked))
+        self.main_local = self.project / ".claude" / "model-routing.local.json"
+
+    def test_a_linked_worktree_reads_the_local_file_of_the_main_worktree(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.main_local, {"tolerance_points": 6})
+
+        status = self.run_route("status", cwd=self.linked)
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("tolerance 6 pts", status.stdout)
+
+    def test_a_tolerance_set_from_a_linked_worktree_goes_to_the_main_worktree(self):
+        result = self.run_route("tolerance", "review", "2", cwd=self.linked)
+
+        self.assertEqual(route.EXIT_OK, result.returncode, result.stderr)
+        self.assertEqual({"tolerance_points_by_category": {"review": 2}}, self.read_settings(self.main_local))
+        self.assertFalse((self.linked / ".claude" / "model-routing.local.json").exists())
 
 
 class GuardTest(SandboxedCase):

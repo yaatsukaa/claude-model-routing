@@ -1,6 +1,6 @@
 {
   "name": "model-routing",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Picks the model of every Claude Code subagent from public benchmarks: per task category, the cheapest model within a few points of the best.",
   "author": {
     "name": "YaatSuka",

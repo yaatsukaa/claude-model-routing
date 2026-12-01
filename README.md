@@ -11,6 +11,8 @@ score is within a few points of the best**.
 - Before every subagent, Claude puts the task in a category and launches the agent with the table's model. The
   message that carries the call says so: `Model: opus (coding, table of 2026-12-01)`.
 - The table overrides the `model:` written in agent files and the model rules of other skills.
+- Each developer chooses how much quality to trade for cost, overall or for one task category, to fit their own
+  quota: `/model-routing:tolerance 5`, `/model-routing:tolerance review 2`.
 - Each developer can turn routing off on their machine with `/model-routing:off`, and back on with
   `/model-routing:on`.
 
@@ -52,7 +54,7 @@ The plugin brings:
 | Skill `model-routing` | the procedure Claude follows: read the table, classify the task, pass the model, run the survey when it is due |
 | Agent `benchmark-survey` | the survey subagent; it can only read the web, so a hostile page cannot make it run a command or read a file |
 | Hook on the Agent tool | refuses a subagent launched without a `model` while routing is on, and tells Claude how to pick one |
-| Commands | `/model-routing:status`, `/model-routing:refresh`, `/model-routing:on`, `/model-routing:off` |
+| Commands | `/model-routing:status`, `/model-routing:refresh`, `/model-routing:tolerance`, `/model-routing:on`, `/model-routing:off` |
 
 Nothing else is needed: at the next subagent, Claude runs the first survey. To say it in a `CLAUDE.md` as well, for
 readers of the project:
@@ -79,8 +81,9 @@ project:
 }
 ```
 
-Team settings (tolerance, categories, refresh interval) go in `.claude/model-routing.json`, committed with the
-project: see [Settings](#settings).
+Team settings (categories, default tolerance, refresh interval) go in `.claude/model-routing.json`, committed with
+the project. Each developer can still set their own tolerance for the project, in a file that is not committed: see
+[Settings](#settings).
 
 ### Without the plugin system
 
@@ -105,6 +108,7 @@ MODEL_ROUTING_CACHE_DIR=/tmp/model-routing-try python3 route.py simulate 2 3 5
 |---|---|
 | `/model-routing:status` | prints the table, the tokens of recent surveys, and whether a survey is due |
 | `/model-routing:refresh` | runs the survey now, without waiting for it to be due |
+| `/model-routing:tolerance` | shows your tolerances; with `5`, `review 2` or `review default`, changes them |
 | `/model-routing:off`, `/model-routing:on` | turns routing off or on for this machine (all sessions, projects and worktrees) |
 
 Behind them, `route.py`:
@@ -112,7 +116,8 @@ Behind them, `route.py`:
 | Command | Effect |
 |---|---|
 | `route.py status` | exit code 0 (table up to date), 3 (survey due), 4 (survey running elsewhere), 5 (routing off), 6 (invalid settings) |
-| `route.py simulate 2 3 5` | prints each category's model at these tolerances, on the latest survey |
+| `route.py simulate 2 3 5` | prints each category's model at these tolerances, next to the one it has now |
+| `route.py tolerance` | shows or sets your own tolerance, overall or for one category |
 | `route.py off`, `route.py on` | the on/off switch |
 | `route.py claim`, `needed`, `ingest` | used by Claude during a survey |
 | `route.py guard` | the hook's entry point |
@@ -123,26 +128,82 @@ and worktree of the machine.
 
 ## Settings
 
-Defaults are in [`skills/model-routing/config.json`](skills/model-routing/config.json). Do not edit them in place: a
-plugin update replaces the file. Each top-level key found in an override file replaces the default's, in this order:
+Nothing is set in the plugin's own files. Settings are read from up to four JSON files; each file wins, key by key,
+over the ones above it in this table:
 
-1. `~/.claude/model-routing.json`: your personal settings, for every project;
-2. `.claude/model-routing.json` in the project (searched from the working directory upwards), committed with it:
-   the team's settings. `$MODEL_ROUTING_CONFIG` names another file to use in its place.
+| File | Whose | What goes in it |
+|---|---|---|
+| `skills/model-routing/config.json`, in the plugin | shipped defaults | every key; never edited, a plugin update replaces it |
+| `~/.claude/model-routing.json` | yours, for every project | your usual tolerance |
+| `.claude/model-routing.json` in the project, committed | the team's | categories that name the project's own agents, the team's default tolerance |
+| `.claude/model-routing.local.json` in the project, not committed | yours, for this project | your tolerance in this project |
 
-For example, to survey every two weeks and accept a wider gap:
+- The project file is searched from the working directory upwards. `$MODEL_ROUTING_CONFIG` names another file to use
+  in its place; the local file then sits next to that file, with `.local` before `.json`.
+- In a git worktree, the local file of the main worktree is read as well, so one local file serves every worktree of
+  the clone.
+- Add the local file to the project's `.gitignore`; `route.py tolerance` says so when it is not ignored.
+- A key written in a file replaces the value from the files above it. One exception:
+  `tolerance_points_by_category` adds up across files, category by category, and `null` removes the tolerance a file
+  above gave a category.
+
+### Fit the routing to your quota
+
+The tolerance is how many points below the best score a model may be and still be chosen; the cheapest such model
+wins. A wider tolerance sends more categories to cheaper models, a narrower one buys the last points of quality.
+`tolerance_points` applies to every category; `tolerance_points_by_category` gives the categories it names a
+tolerance of their own, and the others keep the general one.
 
 ```json
 {
-  "refresh_interval_days": 14,
-  "tolerance_points": 5
+  "tolerance_points": 5,
+  "tolerance_points_by_category": {
+    "review": 2,
+    "planning": 2
+  }
 }
 ```
 
+With this file, review and planning stay within 2 points of the best model, and every other category may go 5
+points below it. On the example survey, review and planning go to fable and browser goes down to sonnet.
+
+You do not have to write the file by hand:
+
+| Command | Effect |
+|---|---|
+| `/model-routing:tolerance` | shows the tolerances in force, the file that holds yours, and the resulting table |
+| `/model-routing:tolerance 5` | sets your general tolerance |
+| `/model-routing:tolerance review 2` | gives one category a tolerance of its own |
+| `/model-routing:tolerance review default` | gives the category back the value from the files above, or the general tolerance |
+| `/model-routing:tolerance default` | gives the general tolerance back the value from the files above |
+
+These commands write your own file: the local file of the project when the project has a settings file,
+`~/.claude/model-routing.json` otherwise. From a terminal, the same with `route.py tolerance …`.
+
+To choose values, `route.py simulate 2 3 5` prints the model each category would get at each of these tolerances,
+next to the one it has now:
+
+| Category | 2 pts | 3 pts | 5 pts | Now |
+|---|---|---|---|---|
+| coding | fable | opus | opus | opus (3 pts) |
+| review | fable | opus | opus | opus (3 pts) |
+| planning | fable | opus | opus | opus (3 pts) |
+| exploration | opus | opus | opus | opus (3 pts) |
+| tooling | sonnet | sonnet | sonnet | sonnet (3 pts) |
+| browser | fable | opus | sonnet | opus (3 pts) |
+| web-research | opus | sonnet | sonnet | sonnet (3 pts) |
+| writing | sonnet | sonnet | sonnet | sonnet (3 pts) |
+
+The table is always computed from the latest survey and the current settings, so a change applies at once, without
+a new survey.
+
+### All keys
+
 | Key | Default | Meaning |
 |---|---|---|
+| `tolerance_points` | 3 | general tolerance: a model is kept if its score is within this many points of the best |
+| `tolerance_points_by_category` | none | tolerance of the categories it names, in place of the general one: `{"review": 2}` |
 | `refresh_interval_days` | 7 | days between two surveys; `/model-routing:refresh` runs one at any time |
-| `tolerance_points` | 3 | a model is kept if its score is within this many points of the best; the cheapest such model wins |
 | `min_coverage` | 0.5 | share of a category's weight a model must have scores on to be a candidate |
 | `enabled_by_default` | true | routing state on a machine that has no on/off switch yet |
 | `require_model` | true | whether the hook refuses an Agent call without a `model` |
@@ -150,13 +211,14 @@ For example, to survey every two weeks and accept a wider gap:
 | `benchmarks` | 8 benchmarks | benchmark IDs, units (`%` or `elo`) and labels; the survey collects exactly these |
 | `categories` | 8 categories | task categories: a description used by Claude to classify a task, and benchmark weights |
 
-The table is always computed from the latest survey and the current settings, so a change applies at once, without
-a new survey. Run `route.py simulate` before changing the tolerance. A survey is also due, whatever its age, when
-the settings list a benchmark it did not collect.
+A file may hold any of these keys; a key starting with `_`, such as `_comment`, is ignored. A tolerance given to a
+category that does not exist in the project is ignored, and `status` says so: a personal file can serve several
+projects with different categories. A survey is due, whatever its age, when the settings list a benchmark it did not
+collect.
 
-To add a benchmark, copy the `benchmarks` block into your override file, add the new one with its unit, and give it
-a weight in the categories it measures. To rename or add categories, override the `categories` block: give each one
-a description that says what the agent does, and a set of weights.
+To add a benchmark, copy the `benchmarks` block into the project file, add the new one with its unit, and give it a
+weight in the categories it measures. To rename or add categories, write the `categories` block in the project
+file: give each one a description that says what the agent does, and a set of weights.
 
 ## How the model is chosen
 
@@ -254,7 +316,8 @@ costs half as much per output token: review goes to opus.
 
 Why a tolerance of 3 points by default: Terminal-Bench, the only leaderboard here that publishes its standard error,
 reports about ±3 points per model. A smaller gap is often measurement noise, and paying for a more expensive model
-to get it makes little sense.
+to get it makes little sense. The tolerance can be changed, overall or for one category:
+[Fit the routing to your quota](#fit-the-routing-to-your-quota).
 
 ### 4. Example table
 
@@ -280,18 +343,7 @@ Prices, in dollars per million tokens, and the table computed from the example s
 | web-research | 35.0 | 54.6 | 56.4 | **56.7** | sonnet |
 | writing | 20.1 | 48.0 | **48.8** | 45.1 | sonnet |
 
-The same survey at other tolerances (`route.py simulate 2 3 5`):
-
-| Category | 2 pts | 3 pts | 5 pts |
-|---|---|---|---|
-| coding | fable | opus | opus |
-| review | fable | opus | opus |
-| planning | fable | opus | opus |
-| exploration | opus | opus | opus |
-| tooling | sonnet | sonnet | sonnet |
-| browser | fable | opus | sonnet |
-| web-research | opus | sonnet | sonnet |
-| writing | sonnet | sonnet | sonnet |
+[Fit the routing to your quota](#fit-the-routing-to-your-quota) shows the same survey at other tolerances.
 
 ### 5. Updates and frequency
 
@@ -375,6 +427,8 @@ cache, `~/.cache/claude-model-routing/`, and your `model-routing.json` files if 
 python3 -m unittest discover -s tests -v
 claude plugin validate --strict .
 ```
+
+The tests that cover git worktrees need `git`; they are skipped without it.
 
 Tests run on every push ([workflow](.github/workflows/tests.yml)). Changes are listed in
 [CHANGELOG.md](CHANGELOG.md).

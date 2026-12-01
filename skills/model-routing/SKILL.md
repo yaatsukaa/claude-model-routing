@@ -1,17 +1,17 @@
 ---
 name: model-routing
-description: "Picks the Claude model (haiku, sonnet, opus, fable) of every subagent, and of skills that name a model category, from public benchmarks collected periodically (every week by default) and weighted by task category: the cheapest model within a few points of the best. Overrides the `model:` of agent files and the model rules of other skills. Apply before every Agent tool call except forks, when a skill's body starts with \"Model: category …\", and on \"benchmark survey\", \"which model for this subagent\", \"turn model routing on/off\". Not for the session model, nor for reasoning effort."
+description: "Picks the Claude model (haiku, sonnet, opus, fable) of every subagent, and of skills that name a model category, from public benchmarks collected periodically (every week by default) and weighted by task category: the cheapest model within a few points of the best. Overrides the `model:` of agent files and the model rules of other skills. Apply before every Agent tool call except forks, when a skill's body starts with \"Model: category …\", and on \"benchmark survey\", \"which model for this subagent\", \"turn model routing on/off\", \"change the routing tolerance\". Not for the session model, nor for reasoning effort."
 user-invocable: true
-argument-hint: "[refresh|on|off]"
+argument-hint: "[refresh|on|off|tolerance [category] [points]]"
 allowed-tools: Bash(python3 -I ${CLAUDE_SKILL_DIR}/route.py *)
 ---
 
 # Subagent model routing
 
 A subagent's model is chosen from what public benchmarks measure for its task category, at the best
-quality/cost ratio: among the models within `tolerance_points` of the best score, the cheapest. The benchmark
-survey is redone every `refresh_interval_days` (7 by default), by the first session that launches a subagent once
-it is due.
+quality/cost ratio: among the models within the tolerance of the best score, the cheapest. The tolerance is
+`tolerance_points`, or the category's own value when the user or the team gave it one (§ 5). The benchmark survey is
+redone every `refresh_interval_days` (7 by default), by the first session that launches a subagent once it is due.
 
 This choice overrides any other: the `model:` of an agent file, or a model rule written in another skill. Each
 developer can turn routing on or off on their machine (§ 1).
@@ -165,25 +165,45 @@ Useful sources, most reliable first:
 shifts them onto the model the table shares with the previous ones. An Elo rating becomes a win rate, in %, against
 the leading model. It then compares the candidates on the benchmarks they all have, weighted by category; a model
 without scores on half of the category's weight is left out. It keeps the cheapest (output price, then input price)
-of the models within `tolerance_points` of the best.
+of the models within the category's tolerance of the best.
 
 `status` always computes the table from the latest survey and the current settings: a change applies at once,
-without a new survey. Before changing the tolerance, `SCRIPT simulate 2 3 5` prints each category's model at each of
-these values.
+without a new survey.
 
 ## 5. Settings
 
-Defaults are in `config.json`, next to the script, and are never edited in place. Each top-level key found in an
-override file replaces the default's, in this order:
+Defaults are in `config.json`, next to the script, and are never edited in place. Each of these files, when it
+exists, wins key by key over the ones before it:
 
-1. `~/.claude/model-routing.json`: personal settings, for every project;
-2. `.claude/model-routing.json` in the project (searched from the working directory upwards), committed with it:
-   the team's settings. `$MODEL_ROUTING_CONFIG` names another file to use in its place.
+1. `~/.claude/model-routing.json`: the user's settings, for every project;
+2. `.claude/model-routing.json` in the project (searched from the working directory upwards), committed with it: the
+   team's settings. `$MODEL_ROUTING_CONFIG` names another file to use in its place;
+3. the local file next to the project file, with `.local` before `.json` (`.claude/model-routing.local.json`), not
+   committed: the user's settings for this project. In a git worktree, the local file of the main worktree is read
+   as well.
+
+`tolerance_points_by_category` adds up across these files, category by category; `null` removes an entry.
+
+When the user wants cheaper or stronger subagents, or says the routing does not fit their quota, change their
+tolerance with the script rather than a file by hand:
+
+```bash
+SCRIPT tolerance                  # tolerances in force, the user's file, the resulting table
+SCRIPT tolerance 5                # general tolerance
+SCRIPT tolerance review 2         # one category's own tolerance
+SCRIPT tolerance review default   # back to the value below; `SCRIPT tolerance default` for the general one
+SCRIPT simulate 2 3 5             # each category's model at these tolerances, next to the current one
+```
+
+`tolerance` writes the user's own file: the local file when the project has a settings file, the user's file
+otherwise. A wider tolerance sends more categories to cheaper models. A value for the whole team goes in the project
+file, through a commit.
 
 | Key | Meaning |
 |---|---|
+| `tolerance_points` | general tolerance: a model is kept if its score is within this many points of the best |
+| `tolerance_points_by_category` | tolerance of the categories it names, in place of the general one |
 | `refresh_interval_days` | days between two surveys (7 by default) |
-| `tolerance_points` | a model is kept if its score is within this many points of the best; the cheapest such model wins |
 | `min_coverage` | share of a category's weight a model must have scores on to be a candidate |
 | `enabled_by_default` | routing state on a machine that has no on/off switch yet |
 | `require_model` | whether the plugin's hook refuses an Agent call without a `model` |
