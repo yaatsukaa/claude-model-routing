@@ -1,84 +1,100 @@
 # Model routing for Claude Code subagents
 
-A [Claude Code](https://code.claude.com) skill that picks the model of every subagent (haiku, sonnet, opus or fable)
-from **public benchmarks collected once a day**, by task category: for each kind of task, it keeps **the cheapest
-model whose score is within a few points of the best**.
+A [Claude Code](https://code.claude.com) plugin that picks the model of every subagent (haiku, sonnet, opus or
+fable) from **public benchmarks**, by task category: for each kind of task, it keeps **the cheapest model whose
+score is within a few points of the best**.
 
-- Once a day, the first session that launches a subagent has the published benchmark results and prices collected
-  by a dedicated subagent, in the background.
+- Every week by default, the first session that launches a subagent has the published benchmark results and prices
+  collected by a dedicated subagent, in the background.
 - `route.py` validates that survey, links together tables that do not compare the same models, and computes a table:
   task category → model.
 - Before every subagent, Claude puts the task in a category and launches the agent with the table's model. The
   message that carries the call says so: `Model: opus (coding, table of 2026-12-01)`.
 - The table overrides the `model:` written in agent files and the model rules of other skills.
-- Each developer can turn routing off on their machine: `/model-routing off`, and back on with `/model-routing on`.
+- Each developer can turn routing off on their machine with `/model-routing:off`, and back on with
+  `/model-routing:on`.
 
 ```mermaid
 flowchart TD
     A["Claude is about to launch a subagent"] --> B{"route.py status"}
-    B -- "0: today's table" --> E["Put the task<br/>in a category"]
-    B -- "3: today's survey is due" --> C["Run today's survey<br/>in the background"]
-    C -- "meanwhile: yesterday's table" --> E
+    B -- "0: table up to date" --> E["Put the task<br/>in a category"]
+    B -- "3: a survey is due" --> C["Run the survey<br/>in the background"]
+    C -- "meanwhile: previous table" --> E
     B -- "4: survey running<br/>in another session" --> E
     B -- "5: routing turned off<br/>on this machine" --> Z["No model imposed:<br/>the agent file's model"]
     E --> F["Category's model<br/>in the table"]
     F --> G["Agent launched with that model"]
 ```
 
-> Not affiliated with Anthropic. Benchmark figures belong to their publishers; the skill only reads public pages.
+> Not affiliated with Anthropic. Benchmark figures belong to their publishers; the plugin only reads public pages.
 
 ## Install
 
-### Requirements
+Requirements: Claude Code with subagents, Python 3.9 or later (standard library only), and web access for the
+survey subagent.
 
-- Claude Code, with subagents (the Agent tool's `model` parameter accepts the aliases listed in `config.json`).
-- Python 3.8 or later, standard library only.
-- Web access for the daily survey subagent (WebFetch / WebSearch).
-
-### 1. Get the skill
-
-For every project on your machine (user-level skill):
-
-```bash
-git clone https://github.com/yaatsukaa/claude-model-routing.git ~/.claude/skills/model-routing
+```
+/plugin marketplace add yaatsukaa/claude-model-routing
+/plugin install model-routing@claude-model-routing
 ```
 
-For a single project, shared with its team (project-level skill, committed with the project):
+Or from a terminal:
 
 ```bash
-git clone https://github.com/yaatsukaa/claude-model-routing.git .claude/skills/model-routing
-rm -rf .claude/skills/model-routing/.git
+claude plugin marketplace add yaatsukaa/claude-model-routing
+claude plugin install model-routing@claude-model-routing
 ```
 
-The folder must be named `model-routing`, like the skill. Claude Code picks it up at the next session start.
+The plugin brings:
 
-### 2. Make it a rule
+| Component | Role |
+|---|---|
+| Skill `model-routing` | the procedure Claude follows: read the table, classify the task, pass the model, run the survey when it is due |
+| Agent `benchmark-survey` | the survey subagent; it can only read the web, so a hostile page cannot make it run a command or read a file |
+| Hook on the Agent tool | refuses a subagent launched without a `model` while routing is on, and tells Claude how to pick one |
+| Commands | `/model-routing:status`, `/model-routing:refresh`, `/model-routing:on`, `/model-routing:off` |
 
-A skill is loaded when its description matches the task; to make sure it runs before *every* subagent, add these
-lines to a `CLAUDE.md`: `~/.claude/CLAUDE.md` for all your projects, or the project's `CLAUDE.md` for its team.
+Nothing else is needed: at the next subagent, Claude runs the first survey. To say it in a `CLAUDE.md` as well, for
+readers of the project:
 
 ```markdown
 ## Subagent models
 
-Before every Agent tool call (forks excepted), follow the `model-routing` skill: it picks the subagent's model from
-a daily table built on public benchmarks, by task category, and overrides the `model:` of agent files and the model
-rules of other skills. A skill never pins `model:` in its front matter: it names its category instead.
+Every subagent's model comes from the `model-routing` plugin: a table built on public benchmarks, by task category.
+It overrides the `model:` of agent files and the model rules of other skills. A skill never pins `model:` in its
+front matter: it names its category instead.
 ```
 
-### 3. First run
+### For a whole team
 
-```bash
-python3 ~/.claude/skills/model-routing/route.py status
+Commit this in the project's `.claude/settings.json`; Claude Code then offers the plugin to everyone who opens the
+project:
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "claude-model-routing": {"source": {"source": "github", "repo": "yaatsukaa/claude-model-routing"}}
+  },
+  "enabledPlugins": {"model-routing@claude-model-routing": true}
+}
 ```
 
-It answers `No routing table yet. Today's survey is due.` (exit code 3). The next time Claude launches a subagent, it
-runs the survey first; you can also trigger it with `/model-routing refresh`. Claude Code asks before running
-`route.py` the first time; answer "Yes, and don't ask again" to allow it for good.
+Team settings (tolerance, categories, refresh interval) go in `.claude/model-routing.json`, committed with the
+project: see [Settings](#settings).
 
-To try the computation offline, with the example survey and a throwaway cache:
+### Without the plugin system
+
+The skill folder is self-contained. Copy `skills/model-routing/` to `~/.claude/skills/model-routing/` (personal) or
+to `.claude/skills/model-routing/` (project), or keep a copy of a tagged release inside your own skill and call its
+`route.py`. In that case there is no hook and no dedicated survey agent: the skill falls back on a
+`general-purpose` agent for the survey.
+
+### Try it offline
+
+With the example survey and a throwaway cache:
 
 ```bash
-cd ~/.claude/skills/model-routing
+git clone https://github.com/yaatsukaa/claude-model-routing.git && cd claude-model-routing/skills/model-routing
 MODEL_ROUTING_CACHE_DIR=/tmp/model-routing-try python3 route.py ingest < examples/survey-2026-12-01.json
 MODEL_ROUTING_CACHE_DIR=/tmp/model-routing-try python3 route.py simulate 2 3 5
 ```
@@ -87,37 +103,60 @@ MODEL_ROUTING_CACHE_DIR=/tmp/model-routing-try python3 route.py simulate 2 3 5
 
 | Command | Effect |
 |---|---|
-| `route.py status` | prints today's table and the tokens of recent surveys; exit code 0 (table of the day), 3 (survey due), 4 (survey running elsewhere), 5 (routing off) |
+| `/model-routing:status` | prints the table, the tokens of recent surveys, and whether a survey is due |
+| `/model-routing:refresh` | runs the survey now, without waiting for it to be due |
+| `/model-routing:off`, `/model-routing:on` | turns routing off or on for this machine (all sessions, projects and worktrees) |
+
+Behind them, `route.py`:
+
+| Command | Effect |
+|---|---|
+| `route.py status` | exit code 0 (table up to date), 3 (survey due), 4 (survey running elsewhere), 5 (routing off), 6 (invalid settings) |
 | `route.py simulate 2 3 5` | prints each category's model at these tolerances, on the latest survey |
-| `route.py off` / `route.py on` | turns routing off or on for this machine (all sessions, projects and worktrees) |
-| `route.py claim`, `needed`, `ingest` | used by Claude during the daily survey |
-| `/model-routing refresh` | asks Claude to run today's survey now |
-| `/model-routing off`, `/model-routing on` | same as `route.py off` / `on`, from a session |
+| `route.py off`, `route.py on` | the on/off switch |
+| `route.py claim`, `needed`, `ingest` | used by Claude during a survey |
+| `route.py guard` | the hook's entry point |
 
 Surveys, the journal of tokens and the on/off switch are cached per user in `~/.cache/claude-model-routing/`
-(`$XDG_CACHE_HOME` is honored; `$MODEL_ROUTING_CACHE_DIR` overrides the location). One survey a day serves every
-project and worktree of the machine.
+(`$XDG_CACHE_HOME` is honored; `$MODEL_ROUTING_CACHE_DIR` overrides the location). One survey serves every project
+and worktree of the machine.
 
-## Configuration
+## Settings
 
-Everything is in `config.json`. To keep local settings across `git pull`, copy it to `config.local.json` (ignored by
-git): when that file exists, it is read instead.
+Defaults are in [`skills/model-routing/config.json`](skills/model-routing/config.json). Do not edit them in place: a
+plugin update replaces the file. Each top-level key found in an override file replaces the default's, in this order:
 
-| Key | Meaning |
-|---|---|
-| `enabled_by_default` | routing state when the machine has no on/off switch yet |
-| `tolerance_points` | a model is kept if its score is within this many points of the best; the cheapest such model wins |
-| `min_coverage` | share of a category's weight a model must have scores on to be a candidate |
-| `aliases` | model aliases the Agent tool accepts, from cheapest to most expensive |
-| `benchmarks` | benchmark IDs, units (`%` or `elo`) and labels; the survey collects exactly these |
-| `categories` | task categories: a description (used by Claude to classify a task) and benchmark weights |
+1. `~/.claude/model-routing.json`: your personal settings, for every project;
+2. `.claude/model-routing.json` in the project (searched from the working directory upwards), committed with it:
+   the team's settings. `$MODEL_ROUTING_CONFIG` names another file to use in its place.
 
-The table is always computed from the latest survey and the current configuration, so a change applies at once,
-without a new survey. Run `route.py simulate` before changing the tolerance.
+For example, to survey every two weeks and accept a wider gap:
 
-To add a benchmark, add it to `benchmarks` with its unit, then give it a weight in the categories it measures; the
-next survey collects it. To add a category, give it a description that says what the agent does and a set of
-weights.
+```json
+{
+  "refresh_interval_days": 14,
+  "tolerance_points": 5
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `refresh_interval_days` | 7 | days between two surveys; `/model-routing:refresh` runs one at any time |
+| `tolerance_points` | 3 | a model is kept if its score is within this many points of the best; the cheapest such model wins |
+| `min_coverage` | 0.5 | share of a category's weight a model must have scores on to be a candidate |
+| `enabled_by_default` | true | routing state on a machine that has no on/off switch yet |
+| `require_model` | true | whether the hook refuses an Agent call without a `model` |
+| `aliases` | haiku, sonnet, opus, fable | model aliases the Agent tool accepts |
+| `benchmarks` | 8 benchmarks | benchmark IDs, units (`%` or `elo`) and labels; the survey collects exactly these |
+| `categories` | 8 categories | task categories: a description used by Claude to classify a task, and benchmark weights |
+
+The table is always computed from the latest survey and the current settings, so a change applies at once, without
+a new survey. Run `route.py simulate` before changing the tolerance. A survey is also due, whatever its age, when
+the settings list a benchmark it did not collect.
+
+To add a benchmark, copy the `benchmarks` block into your override file, add the new one with its unit, and give it
+a weight in the categories it measures. To rename or add categories, override the `categories` block: give each one
+a description that says what the agent does, and a set of weights.
 
 ## How the model is chosen
 
@@ -129,7 +168,7 @@ memory, and a score only counts for the exact model version an alias points to t
 | Source | What it gives |
 |---|---|
 | Anthropic documentation: models overview, pricing | the model ID behind each alias, its input and output prices |
-| Model announcements on anthropic.com/news | FrontierCode, CursorBench, OSWorld, Humanity's Last Exam, AA-Briefcase; each announcement compares the new model with one or two others |
+| Model announcements on anthropic.com/news | OSWorld, Humanity's Last Exam and others; each announcement compares the new model with one or two others |
 | tbench.ai | Terminal-Bench |
 | arcprize.org | ARC-AGI-2 |
 | artificialanalysis.ai | FrontierCode, GDPval-AA, AA-Briefcase |
@@ -147,10 +186,10 @@ memory, and a score only counts for the exact model version an alias points to t
 | AA-Briefcase | producing office documents | Elo |
 
 The subagent returns a JSON document: the prices of each alias, and for each benchmark one or more sources, each a
-single table at a single setting comparing at least two models. `route.py` rejects it when a source is missing, a
+single table at a single setting comparing at least two models. `route.py` rejects it when a benchmark is missing, a
 unit or a value is out of range, or a table shares no model with the previous ones; the gap goes back to the same
 subagent, and nobody fixes a figure by hand. When publishers change the benchmarks they report, the survey says so
-(benchmarks published but not listed, sources that no longer answer) and Claude suggests an update of `config.json`.
+(benchmarks published but not listed, sources that no longer answer) and Claude suggests an update of the settings.
 
 ### 2. Linking the tables
 
@@ -198,7 +237,7 @@ agent that edits code is in `coding`. A mixed task takes the category of the par
 | exploration | searches and reads code without judging it | Terminal-Bench 0.6 · FrontierCode 0.4 |
 | tooling | chains deterministic tools | Terminal-Bench 1 |
 | browser | drives a user interface | OSWorld 1 |
-| web-research | reads and synthesizes web pages, including the daily survey | HLE 0.4 · GDPval-AA 0.3 · AA-Briefcase 0.3 |
+| web-research | reads and synthesizes web pages, including the survey itself | HLE 0.4 · GDPval-AA 0.3 · AA-Briefcase 0.3 |
 | writing | writes without code | GDPval-AA 0.5 · AA-Briefcase 0.5 |
 
 ```mermaid
@@ -220,8 +259,8 @@ to get it makes little sense.
 ### 4. Example table
 
 Prices, in dollars per million tokens, and the table computed from the example survey
-([`examples/survey-2026-12-01.json`](examples/survey-2026-12-01.json), collected on 1 December 2026 from the pages it
-cites):
+([`examples/survey-2026-12-01.json`](skills/model-routing/examples/survey-2026-12-01.json), collected on
+1 December 2026 from the pages it cites):
 
 | Alias | Input | Output |
 |---|---|---|
@@ -256,14 +295,16 @@ The same survey at other tolerances (`route.py simulate 2 3 5`):
 
 ### 5. Updates and frequency
 
-- **Once a day per machine.** The table is valid for the day. The first session of the day that launches a
-  subagent sees it is out of date, claims the survey for two hours (other sessions do not run it again) and runs it
-  in the background; meanwhile, yesterday's table applies.
+- **Every `refresh_interval_days`, 7 by default, per machine.** In our first two surveys, a day apart, no figure read
+  from the same table had changed. The first session that launches a subagent once the survey is due claims it for
+  two hours (other sessions do not run it again) and runs it in the background; meanwhile, the previous table
+  applies.
+- **Sooner when it matters.** Claude runs the survey at once when it sees that an alias points to a new model, and
+  `status` asks for one when the settings list a benchmark the latest survey did not collect.
+  `/model-routing:refresh` forces one at any time.
 - **Shared by the machine.** The cache is per user, read by every session, project and worktree.
-- **On failure** (no web access, survey rejected), yesterday's table stays; the claim expires after two hours so
+- **On failure** (no web access, survey rejected), the previous table stays; the claim expires after two hours so
   that another session can retry.
-- **Settings** in `config.json`: tolerance, weights, benchmarks, minimum coverage, default switch. A change applies
-  at the next `status`, without a new survey.
 
 ```mermaid
 sequenceDiagram
@@ -289,8 +330,8 @@ sequenceDiagram
 
 ### 6. Skills that need a model
 
-A skill must not pin `model:` in its front matter, which would ignore the daily table. A skill that needs a given
-level of model starts its body with:
+A skill must not pin `model:` in its front matter, which would ignore the table. A skill that needs a given level of
+model starts its body with:
 
 ```
 Model: category tooling of the model-routing skill; without routing: haiku
@@ -302,9 +343,9 @@ routing" model applies.
 
 ## Cost
 
-The survey costs one subagent per day per machine: in our runs, about 150,000 to 250,000 tokens, on the
-`web-research` model of the table. `status` prints the tokens of recent surveys. Launching a subagent costs one
-line, but its model follows the table: the narrower the tolerance, the more categories go to an expensive model.
+A survey costs one subagent per machine every `refresh_interval_days`: in our runs, about 150,000 to 250,000 tokens,
+on the `web-research` model of the table. `status` prints the tokens of recent surveys. Launching a subagent costs
+one line, but its model follows the table: the narrower the tolerance, the more categories go to an expensive model.
 
 ## Limitations
 
@@ -316,19 +357,27 @@ line, but its model follows the table: the narrower the tolerance, the more cate
   decided on the benchmarks every candidate has.
 - A fork always inherits the session's model; when a category calls for another model, Claude launches a fresh
   agent instead.
+- The hook cannot tell which category a task belongs to: it only checks that a model was passed. It stays silent
+  when the table has no model for some category.
 
 ## Uninstall
 
-1. Delete the skill folder (`~/.claude/skills/model-routing` or `.claude/skills/model-routing`).
-2. Remove the "Subagent models" lines from your `CLAUDE.md`.
-3. Give back a `model:` to the skills you converted to a category (their "without routing" model).
-4. Optionally delete the cache, `~/.cache/claude-model-routing/`.
+```
+/plugin uninstall model-routing@claude-model-routing
+```
+
+Then give back a `model:` to the skills you converted to a category (their "without routing" model), and delete the
+cache, `~/.cache/claude-model-routing/`, and your `model-routing.json` files if you no longer need them.
 
 ## Development
 
 ```bash
 python3 -m unittest discover -s tests -v
+claude plugin validate --strict .
 ```
+
+Tests run on every push ([workflow](.github/workflows/tests.yml)). Changes are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Related projects
 

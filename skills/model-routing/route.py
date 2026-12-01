@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Model routing table for Claude Code subagents.
 
-A subagent collects public benchmark results and prices once a day; this script validates that survey, chains
-tables that only compare some of the models, and picks for each task category the cheapest model whose score is
-within `tolerance_points` of the best. Surveys are cached per user, so one survey a day serves every project and
-worktree. The table is always computed from the latest survey and the current configuration: editing the
-configuration takes effect immediately, without a new survey. Standard library only.
+A subagent collects public benchmark results and prices every `refresh_interval_days`; this script validates that
+survey, chains tables that only compare some of the models, and picks for each task category the cheapest model
+whose score is within `tolerance_points` of the best. Surveys are cached per user, so one survey serves every
+project and worktree of the machine. The table is always computed from the latest survey and the current settings:
+changing a setting takes effect immediately, without a new survey. Standard library only.
 """
 
 import argparse
@@ -15,18 +15,23 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+VERSION = "0.2.0"
 SKILL_DIR = Path(__file__).resolve().parent
-CONFIG_FILE = SKILL_DIR / "config.json"
-LOCAL_CONFIG_FILE = SKILL_DIR / "config.local.json"
+DEFAULT_CONFIG_FILE = SKILL_DIR / "config.json"
+USER_CONFIG_FILE = Path.home() / ".claude" / "model-routing.json"
+PROJECT_CONFIG_PATH = Path(".claude") / "model-routing.json"
+PROJECT_CONFIG_VARIABLE = "MODEL_ROUTING_CONFIG"
+PROJECT_DIR_VARIABLE = "CLAUDE_PROJECT_DIR"
 CACHE_DIR_VARIABLE = "MODEL_ROUTING_CACHE_DIR"
 UNIT_PERCENT = "%"
 UNIT_ELO = "elo"
 ELO_SCALE = 400
 EXIT_OK = 0
-EXIT_INVALID = 2
+EXIT_REFUSED = 2
 EXIT_STALE = 3
 EXIT_CLAIMED = 4
 EXIT_DISABLED = 5
+EXIT_SETTINGS = 6
 CLAIM_VALIDITY = timedelta(hours=2)
 JOURNAL_SHOWN = 7
 SURVEY_PREFIX = "survey-"
@@ -34,16 +39,105 @@ JOURNAL_FILE = "journal.jsonl"
 SWITCH_FILE = "switch"
 SWITCH_ON = "on"
 SWITCH_OFF = "off"
+FORK_AGENT = "fork"
+SUBAGENT_TOOLS = ("Agent", "Task")
 
 
 class InvalidSurvey(Exception):
     pass
 
 
+class InvalidSettings(Exception):
+    pass
+
+
+def project_config_file():
+    explicit = os.environ.get(PROJECT_CONFIG_VARIABLE)
+    if explicit:
+        return Path(explicit)
+    start = Path(os.environ.get(PROJECT_DIR_VARIABLE) or Path.cwd())
+    for directory in (start, *start.parents):
+        candidate = directory / PROJECT_CONFIG_PATH
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def override_files():
+    files = []
+    if USER_CONFIG_FILE.is_file():
+        files.append(USER_CONFIG_FILE)
+    project = project_config_file()
+    if project is not None and project.resolve() not in [path.resolve() for path in files]:
+        files.append(project)
+    return files
+
+
+def read_settings(path):
+    try:
+        with path.open(encoding="utf-8") as settings_file:
+            settings = json.load(settings_file)
+    except (OSError, json.JSONDecodeError) as error:
+        raise InvalidSettings(f"{path}: {error}") from error
+    if not isinstance(settings, dict):
+        raise InvalidSettings(f"{path}: a JSON object is expected")
+    return settings
+
+
 def load_config():
-    path = LOCAL_CONFIG_FILE if LOCAL_CONFIG_FILE.exists() else CONFIG_FILE
-    with path.open(encoding="utf-8") as config_file:
-        return json.load(config_file)
+    config = {}
+    for path in [DEFAULT_CONFIG_FILE, *override_files()]:
+        config.update(read_settings(path))
+    validate_config(config)
+    return config
+
+
+def require(condition, message):
+    if not condition:
+        raise InvalidSettings(message)
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def is_whole_number(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_config(config):
+    aliases = config.get("aliases")
+    require(isinstance(aliases, list) and aliases and all(isinstance(alias, str) and alias for alias in aliases),
+            "`aliases` must be a non-empty list of model aliases")
+    for switch in ("enabled_by_default", "require_model"):
+        require(isinstance(config.get(switch), bool), f"`{switch}` must be true or false")
+    require(is_number(config.get("tolerance_points")) and config["tolerance_points"] >= 0,
+            "`tolerance_points` must be a number, 0 or more")
+    require(is_number(config.get("min_coverage")) and 0 < config["min_coverage"] <= 1,
+            "`min_coverage` must be a number above 0, up to 1")
+    require(is_whole_number(config.get("refresh_interval_days")) and config["refresh_interval_days"] >= 1,
+            "`refresh_interval_days` must be a whole number of days, 1 or more")
+    validate_benchmark_settings(config.get("benchmarks"))
+    validate_category_settings(config.get("categories"), config["benchmarks"])
+
+
+def validate_benchmark_settings(benchmarks):
+    require(isinstance(benchmarks, dict) and benchmarks, "`benchmarks` must list at least one benchmark")
+    for benchmark, entry in benchmarks.items():
+        require(isinstance(entry, dict) and entry.get("unit") in (UNIT_PERCENT, UNIT_ELO),
+                f"benchmark {benchmark}: `unit` must be \"{UNIT_PERCENT}\" or \"{UNIT_ELO}\"")
+
+
+def validate_category_settings(categories, benchmarks):
+    require(isinstance(categories, dict) and categories, "`categories` must list at least one category")
+    for name, category in categories.items():
+        require(isinstance(category, dict) and isinstance(category.get("description"), str),
+                f"category {name}: `description` is missing")
+        weights = category.get("benchmarks")
+        require(isinstance(weights, dict) and weights, f"category {name}: `benchmarks` must give at least one weight")
+        for benchmark, weight in weights.items():
+            require(benchmark in benchmarks, f"category {name}: unknown benchmark {benchmark}")
+            require(is_number(weight) and weight > 0, f"category {name}: the weight of {benchmark} must be above 0")
 
 
 def cache_dir():
@@ -110,10 +204,6 @@ def is_enabled(directory, config):
     return config["enabled_by_default"]
 
 
-def is_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def is_url(value):
     return isinstance(value, str) and value.startswith("http")
 
@@ -129,6 +219,10 @@ def validate(survey, config):
     scores = survey.get("scores")
     if not isinstance(scores, dict):
         raise InvalidSurvey("`scores` is missing")
+    missing = [benchmark for benchmark in config["benchmarks"] if benchmark not in scores]
+    if missing:
+        raise InvalidSurvey(f"benchmarks missing from `scores`: {', '.join(missing)} "
+                            "(keep \"sources\": [] when nothing is published)")
     for benchmark, entry in scores.items():
         validate_benchmark(benchmark, entry, aliases, config)
     notes = survey.get("notes", [])
@@ -283,6 +377,22 @@ def describe_changes(previous, routing):
     return changes
 
 
+def days(count):
+    return f"{count} day" if count == 1 else f"{count} days"
+
+
+def refresh_reason(day, survey, config):
+    if survey is None:
+        return "no survey yet"
+    missing = [benchmark for benchmark in config["benchmarks"] if benchmark not in survey["scores"]]
+    if missing:
+        return f"benchmarks not collected yet: {', '.join(missing)}"
+    age = (date.today() - date.fromisoformat(day)).days
+    if age >= config["refresh_interval_days"]:
+        return f"the latest survey is {days(age)} old, refresh every {days(config['refresh_interval_days'])}"
+    return None
+
+
 def print_routing(routing, config, day):
     aliases = ", ".join(f"{alias} = {info['model_id']}" for alias, info in routing["aliases"].items())
     print(f"Table of {day} ({aliases}); tolerance {routing['tolerance_points']:g} pts")
@@ -290,6 +400,12 @@ def print_routing(routing, config, day):
         decision = routing["categories"][name]
         print(f"- {name} -> {decision['model'] or '-'}: {category['description']}")
         print(f"    {decision['reason']}")
+
+
+def print_overrides():
+    overrides = override_files()
+    if overrides:
+        print("Settings overridden by: " + ", ".join(str(path) for path in overrides))
 
 
 def print_journal(directory):
@@ -319,14 +435,18 @@ def command_status(_arguments):
         print("No routing table yet.")
     else:
         print_routing(compute_routing(survey, config), config, day)
+    print_overrides()
     print_journal(directory)
-    if day == today():
+    reason = refresh_reason(day, survey, config)
+    if reason is None:
+        next_survey = date.fromisoformat(day) + timedelta(days=config["refresh_interval_days"])
+        print(f"Table up to date; next survey from {next_survey.isoformat()}.")
         return EXIT_OK
     claim = active_claim(directory)
     if claim is not None:
-        print(f"Today's survey has been in progress in another session since {claim:%H:%M}.")
+        print(f"A survey has been in progress in another session since {claim:%H:%M}.")
         return EXIT_CLAIMED
-    print("Today's survey is due.")
+    print(f"Survey due: {reason}.")
     return EXIT_STALE
 
 
@@ -363,10 +483,10 @@ def command_claim(_arguments):
         return EXIT_DISABLED
     claim = active_claim(directory)
     if claim is not None:
-        print(f"Today's survey was already claimed at {claim:%H:%M}.")
+        print(f"The survey was already claimed at {claim:%H:%M}.")
         return EXIT_CLAIMED
     claim_file(directory).write_text(datetime.now().isoformat(timespec="seconds"), encoding="utf-8")
-    print("Today's survey is claimed for this session.")
+    print("The survey is claimed for this session.")
     return EXIT_OK
 
 
@@ -384,7 +504,7 @@ def command_ingest(arguments):
         validate(survey, config)
     except (json.JSONDecodeError, InvalidSurvey) as error:
         print(f"Survey rejected: {error}", file=sys.stderr)
-        return EXIT_INVALID
+        return EXIT_REFUSED
     directory = cache_dir()
     _, previous_survey = latest_survey(directory, before=today())
     previous = compute_routing(previous_survey, config) if previous_survey else None
@@ -402,24 +522,59 @@ def command_ingest(arguments):
     return EXIT_OK
 
 
+def launch_needs_model(tool_input, config, directory):
+    if tool_input.get("model") or tool_input.get("subagent_type") == FORK_AGENT:
+        return False
+    if not config["require_model"] or not is_enabled(directory, config):
+        return False
+    _, survey = latest_survey(directory)
+    if survey is None:
+        return False
+    return all(decision["model"] for decision in compute_routing(survey, config)["categories"].values())
+
+
+def command_guard(_arguments):
+    try:
+        event = json.loads(sys.stdin.read())
+    except json.JSONDecodeError:
+        return EXIT_OK
+    if not isinstance(event, dict) or event.get("tool_name") not in SUBAGENT_TOOLS:
+        return EXIT_OK
+    tool_input = event.get("tool_input")
+    if not isinstance(tool_input, dict) or not launch_needs_model(tool_input, load_config(), cache_dir()):
+        return EXIT_OK
+    print("model-routing: this subagent is launched without a `model`. Run "
+          f"`python3 -I {Path(__file__).resolve()} status`, pick the category that matches what the agent will do, "
+          "and call the Agent tool again with that category's model in `model` (model-routing skill, section 2).",
+          file=sys.stderr)
+    return EXIT_REFUSED
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=VERSION)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", help="print the routing table and whether today's survey is done")
+    commands.add_parser("status", help="print the routing table and whether a survey is due")
     simulate = commands.add_parser("simulate", help="print each category's model at other tolerances, "
                                                     "on the latest survey")
     simulate.add_argument("tolerances", nargs="+", type=float, help="tolerances to compare, in points")
     commands.add_parser(SWITCH_ON, help="turn model routing on for this machine")
     commands.add_parser(SWITCH_OFF, help="turn model routing off for this machine")
-    commands.add_parser("claim", help="claim today's survey for this session")
+    commands.add_parser("claim", help="claim the survey for this session")
     commands.add_parser("needed", help="list the aliases and benchmarks the survey must cover")
     ingest = commands.add_parser("ingest", help="read the survey JSON on standard input and store it")
     ingest.add_argument("--tokens", type=int, help="tokens used by the survey subagent")
+    commands.add_parser("guard", help="hook entry point: refuse a subagent launched without a model "
+                                      "(reads the PreToolUse event on standard input)")
     handlers = {"status": command_status, "simulate": command_simulate, SWITCH_ON: command_switch,
                 SWITCH_OFF: command_switch, "claim": command_claim, "needed": command_needed,
-                "ingest": command_ingest}
+                "ingest": command_ingest, "guard": command_guard}
     arguments = parser.parse_args()
-    sys.exit(handlers[arguments.command](arguments))
+    try:
+        sys.exit(handlers[arguments.command](arguments))
+    except InvalidSettings as error:
+        print(f"Invalid settings: {error}", file=sys.stderr)
+        sys.exit(EXIT_SETTINGS)
 
 
 if __name__ == "__main__":

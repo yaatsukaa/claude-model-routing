@@ -1,0 +1,17 @@
+{
+  "description": "Refuses a subagent launched without a model while model routing is on",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/model-routing/route.py\" guard",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

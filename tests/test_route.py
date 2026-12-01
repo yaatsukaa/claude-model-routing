@@ -6,11 +6,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "route.py"
-EXAMPLE = ROOT / "examples" / "survey-2026-12-01.json"
+SKILL_DIR = ROOT / "skills" / "model-routing"
+SCRIPT = SKILL_DIR / "route.py"
+EXAMPLE = SKILL_DIR / "examples" / "survey-2026-12-01.json"
 
 spec = importlib.util.spec_from_file_location("route", SCRIPT)
 route = importlib.util.module_from_spec(spec)
@@ -21,8 +23,8 @@ def load_example():
     return json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
-def load_config():
-    return json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+def load_defaults():
+    return json.loads((SKILL_DIR / "config.json").read_text(encoding="utf-8"))
 
 
 class ChainingTest(unittest.TestCase):
@@ -89,7 +91,7 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual("insufficient data", decision["reason"])
 
     def test_example_survey_gives_the_documented_table(self):
-        routing = route.compute_routing(load_example(), load_config())
+        routing = route.compute_routing(load_example(), load_defaults())
 
         models = {name: decision["model"] for name, decision in routing["categories"].items()}
         self.assertEqual({"coding": "opus", "review": "opus", "planning": "opus", "exploration": "opus",
@@ -97,10 +99,10 @@ class DecisionTest(unittest.TestCase):
                          models)
 
 
-class ValidationTest(unittest.TestCase):
+class SurveyValidationTest(unittest.TestCase):
 
     def setUp(self):
-        self.config = load_config()
+        self.config = load_defaults()
         self.survey = load_example()
 
     def test_accepts_the_example_survey(self):
@@ -130,19 +132,64 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(route.InvalidSurvey, "unknown benchmark"):
             route.validate(survey, self.config)
 
+    def test_rejects_a_survey_that_leaves_out_a_configured_benchmark(self):
+        survey = copy.deepcopy(self.survey)
+        del survey["scores"]["osworld"]
 
-class CommandLineTest(unittest.TestCase):
+        with self.assertRaisesRegex(route.InvalidSurvey, "benchmarks missing from `scores`: osworld"):
+            route.validate(survey, self.config)
+
+
+class SettingsValidationTest(unittest.TestCase):
+
+    def test_accepts_the_shipped_defaults(self):
+        route.validate_config(load_defaults())
+
+    def test_rejects_a_weight_on_a_benchmark_that_is_not_listed(self):
+        config = load_defaults()
+        config["categories"]["coding"]["benchmarks"]["terminal-bench-4"] = 0.4
+
+        with self.assertRaisesRegex(route.InvalidSettings, "category coding: unknown benchmark terminal-bench-4"):
+            route.validate_config(config)
+
+    def test_rejects_a_refresh_interval_below_one_day(self):
+        for interval in (0, 2.5, True, "7"):
+            with self.subTest(interval=interval), self.assertRaisesRegex(route.InvalidSettings,
+                                                                         "refresh_interval_days"):
+                route.validate_config({**load_defaults(), "refresh_interval_days": interval})
+
+
+class SandboxedCase(unittest.TestCase):
 
     def setUp(self):
-        self.cache = tempfile.TemporaryDirectory()
-        self.environment = {**os.environ, route.CACHE_DIR_VARIABLE: self.cache.name}
+        self.sandbox = tempfile.TemporaryDirectory()
+        root = Path(self.sandbox.name)
+        self.home = root / "home"
+        self.project = root / "project"
+        self.cache = root / "cache"
+        for directory in (self.home / ".claude", self.project / ".claude", self.cache):
+            directory.mkdir(parents=True)
+        self.environment = {key: value for key, value in os.environ.items()
+                            if key not in (route.PROJECT_CONFIG_VARIABLE, route.PROJECT_DIR_VARIABLE)}
+        self.environment.update({"HOME": str(self.home), route.CACHE_DIR_VARIABLE: str(self.cache)})
 
     def tearDown(self):
-        self.cache.cleanup()
+        self.sandbox.cleanup()
 
-    def run_route(self, *arguments, stdin=None):
+    def run_route(self, *arguments, stdin=None, environment=None):
         return subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), *arguments], input=stdin, text=True,
-                              capture_output=True, env=self.environment)
+                              capture_output=True, cwd=self.project, env={**self.environment, **(environment or {})})
+
+    def store_survey(self, age_in_days, survey=None):
+        day = date.today() - timedelta(days=age_in_days)
+        content = survey or load_example()
+        (self.cache / f"survey-{day.isoformat()}.json").write_text(json.dumps(content), encoding="utf-8")
+
+    def write_settings(self, path, settings):
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+
+class CommandLineTest(SandboxedCase):
 
     def test_status_asks_for_a_survey_until_one_is_ingested(self):
         self.assertEqual(route.EXIT_STALE, self.run_route("status").returncode)
@@ -155,11 +202,83 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(route.EXIT_OK, status.returncode)
         self.assertIn("1,000 tokens", status.stdout)
 
+    def test_a_survey_stays_valid_for_the_refresh_interval(self):
+        self.store_survey(age_in_days=6)
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_OK, status.returncode)
+        self.assertIn("Table up to date; next survey from "
+                      f"{(date.today() + timedelta(days=1)).isoformat()}", status.stdout)
+
+    def test_a_survey_is_due_once_the_refresh_interval_has_passed(self):
+        self.store_survey(age_in_days=7)
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_STALE, status.returncode)
+        self.assertIn("Survey due: the latest survey is 7 days old, refresh every 7 days.", status.stdout)
+        self.assertIn("coding -> opus", status.stdout)
+
+    def test_the_refresh_interval_comes_from_the_settings(self):
+        self.store_survey(age_in_days=1)
+        self.write_settings(self.home / ".claude" / "model-routing.json", {"refresh_interval_days": 1})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_STALE, status.returncode)
+        self.assertIn("refresh every 1 day.", status.stdout)
+
+    def test_a_benchmark_added_to_the_settings_makes_the_survey_due(self):
+        survey = load_example()
+        del survey["scores"]["osworld"]
+        self.store_survey(age_in_days=0, survey=survey)
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_STALE, status.returncode)
+        self.assertIn("Survey due: benchmarks not collected yet: osworld.", status.stdout)
+
+    def test_project_settings_override_personal_settings_key_by_key(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.home / ".claude" / "model-routing.json",
+                            {"tolerance_points": 2, "refresh_interval_days": 30})
+        self.write_settings(self.project / ".claude" / "model-routing.json", {"tolerance_points": 5})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("tolerance 5 pts", status.stdout)
+        self.assertIn(f"next survey from {(date.today() + timedelta(days=30)).isoformat()}", status.stdout)
+        self.assertIn("Settings overridden by:", status.stdout)
+
+    def test_the_named_settings_file_replaces_the_project_file(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.project / ".claude" / "model-routing.json", {"tolerance_points": 5})
+        named = Path(self.sandbox.name) / "team.json"
+        self.write_settings(named, {"categories": {
+            "revue": {"description": "relire et juger", "benchmarks": {"frontiercode": 1.0}}}})
+
+        status = self.run_route("status", environment={route.PROJECT_CONFIG_VARIABLE: str(named)})
+
+        self.assertEqual(route.EXIT_OK, status.returncode, status.stderr)
+        self.assertIn("tolerance 3 pts", status.stdout)
+        self.assertIn("- revue -> ", status.stdout)
+        self.assertNotIn("coding", status.stdout)
+
+    def test_invalid_settings_return_code_6_with_the_reason(self):
+        self.write_settings(self.project / ".claude" / "model-routing.json", {"refresh_interval_days": 0})
+
+        status = self.run_route("status")
+
+        self.assertEqual(route.EXIT_SETTINGS, status.returncode)
+        self.assertIn("Invalid settings: `refresh_interval_days` must be a whole number of days", status.stderr)
+
     def test_rejected_survey_returns_code_2_and_stores_nothing(self):
         result = self.run_route("ingest", stdin="{\"aliases\": {}}")
 
-        self.assertEqual(route.EXIT_INVALID, result.returncode)
-        self.assertEqual([], list(Path(self.cache.name).glob("survey-*.json")))
+        self.assertEqual(route.EXIT_REFUSED, result.returncode)
+        self.assertEqual([], list(self.cache.glob("survey-*.json")))
 
     def test_off_disables_status_and_claim_until_on(self):
         self.run_route("off")
@@ -177,12 +296,93 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(route.EXIT_CLAIMED, self.run_route("status").returncode)
 
     def test_simulate_prints_one_column_per_tolerance(self):
-        self.run_route("ingest", stdin=EXAMPLE.read_text(encoding="utf-8"))
+        self.store_survey(age_in_days=0)
 
         result = self.run_route("simulate", "2", "5")
 
         self.assertEqual(route.EXIT_OK, result.returncode)
         self.assertIn("| browser | fable | sonnet |", result.stdout)
+
+
+class GuardTest(SandboxedCase):
+
+    def guard(self, tool_input, tool_name="Agent"):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool_name, "tool_input": tool_input}
+        return self.run_route("guard", stdin=json.dumps(event))
+
+    def test_refuses_a_subagent_without_a_model_when_the_table_is_complete(self):
+        self.store_survey(age_in_days=0)
+
+        result = self.guard({"subagent_type": "general-purpose", "prompt": "list the files"})
+
+        self.assertEqual(route.EXIT_REFUSED, result.returncode)
+        self.assertIn("launched without a `model`", result.stderr)
+        self.assertIn(f"{SCRIPT} status", result.stderr)
+
+    def test_lets_a_subagent_with_a_model_through(self):
+        self.store_survey(age_in_days=0)
+
+        result = self.guard({"subagent_type": "general-purpose", "prompt": "list the files", "model": "sonnet"})
+
+        self.assertEqual(route.EXIT_OK, result.returncode)
+
+    def test_lets_a_fork_through(self):
+        self.store_survey(age_in_days=0)
+
+        self.assertEqual(route.EXIT_OK, self.guard({"subagent_type": "fork", "prompt": "go on"}).returncode)
+
+    def test_lets_everything_through_without_a_table(self):
+        self.assertEqual(route.EXIT_OK, self.guard({"subagent_type": "Explore", "prompt": "find it"}).returncode)
+
+    def test_lets_everything_through_when_routing_is_off(self):
+        self.store_survey(age_in_days=0)
+        self.run_route("off")
+
+        self.assertEqual(route.EXIT_OK, self.guard({"subagent_type": "Explore", "prompt": "find it"}).returncode)
+
+    def test_lets_everything_through_when_the_check_is_turned_off(self):
+        self.store_survey(age_in_days=0)
+        self.write_settings(self.home / ".claude" / "model-routing.json", {"require_model": False})
+
+        self.assertEqual(route.EXIT_OK, self.guard({"subagent_type": "Explore", "prompt": "find it"}).returncode)
+
+    def test_lets_everything_through_when_a_category_has_no_model(self):
+        survey = load_example()
+        survey["scores"]["osworld"]["sources"] = []
+        self.store_survey(age_in_days=0, survey=survey)
+
+        self.assertEqual(route.EXIT_OK, self.guard({"subagent_type": "Explore", "prompt": "find it"}).returncode)
+
+    def test_ignores_the_other_tools_a_loose_matcher_would_send(self):
+        self.store_survey(age_in_days=0)
+
+        for tool_name in ("TaskCreate", "ListAgents", "Bash"):
+            with self.subTest(tool_name=tool_name):
+                self.assertEqual(route.EXIT_OK, self.guard({"subject": "x"}, tool_name=tool_name).returncode)
+
+    def test_ignores_an_event_it_cannot_read(self):
+        self.store_survey(age_in_days=0)
+
+        self.assertEqual(route.EXIT_OK, self.run_route("guard", stdin="not json").returncode)
+
+
+class PluginManifestTest(unittest.TestCase):
+
+    def test_the_script_the_plugin_and_the_marketplace_carry_the_same_version(self):
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        marketplace = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        entry = next(entry for entry in marketplace["plugins"] if entry["name"] == plugin["name"])
+
+        self.assertEqual(route.VERSION, plugin["version"])
+        self.assertEqual(route.VERSION, entry["version"])
+
+    def test_the_hook_calls_the_guard_of_the_shipped_script(self):
+        hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
+        self.assertIn("${CLAUDE_PLUGIN_ROOT}/skills/model-routing/route.py", command)
+        self.assertTrue(command.endswith(" guard"))
+        self.assertTrue((ROOT / "skills" / "model-routing" / "route.py").is_file())
 
 
 if __name__ == "__main__":

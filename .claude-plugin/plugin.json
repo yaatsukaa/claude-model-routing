@@ -1,0 +1,13 @@
+{
+  "name": "model-routing",
+  "version": "0.2.0",
+  "description": "Picks the model of every Claude Code subagent from public benchmarks: per task category, the cheapest model within a few points of the best.",
+  "author": {
+    "name": "YaatSuka",
+    "url": "https://github.com/yaatsukaa"
+  },
+  "homepage": "https://github.com/yaatsukaa/claude-model-routing",
+  "repository": "https://github.com/yaatsukaa/claude-model-routing",
+  "license": "MIT",
+  "keywords": ["model-routing", "subagents", "benchmarks", "cost"]
+}

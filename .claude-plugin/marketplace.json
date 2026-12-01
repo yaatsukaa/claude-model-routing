@@ -1,0 +1,17 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "claude-model-routing",
+  "description": "Model routing for Claude Code subagents, from public benchmarks",
+  "owner": {
+    "name": "YaatSuka"
+  },
+  "plugins": [
+    {
+      "name": "model-routing",
+      "source": "./",
+      "description": "Picks the model of every Claude Code subagent from public benchmarks: per task category, the cheapest model within a few points of the best.",
+      "version": "0.2.0",
+      "category": "productivity"
+    }
+  ]
+}

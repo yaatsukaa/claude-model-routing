@@ -1,5 +1,7 @@
 {
   "enabled_by_default": true,
+  "require_model": true,
+  "refresh_interval_days": 7,
   "tolerance_points": 3,
   "min_coverage": 0.5,
   "aliases": ["haiku", "sonnet", "opus", "fable"],
